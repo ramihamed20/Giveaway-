@@ -4,11 +4,11 @@
 
 **Admin login:** https://ramihamed20.github.io/Giveaway-/?admin=1
 
-**Dedicated Supabase project:** https://supabase.com/dashboard/project/ciiapzkhkvhdvbuaynar
+**Dedicated Supabase project:** https://supabase.com/dashboard/project/wnlnubccnfsapplalyvh
 
-The static site is deployed by GitHub Actions on every push to `main`. The Supabase database, **7 prize slots**, and `contest-api` Edge Function power the giveaway.
+The static site is deployed by GitHub Actions on every push to `main`. The new dedicated Supabase database starts with zero entries and draws, **7 prize slots**, and the deployed `contest-api` Edge Function. The old project is untouched. Admin provisioning remains required.
 
-## Updating the live Supabase database (v2)
+## Updating older deployments (v2)
 
 If your Supabase project was already set up with the previous 6-winner version, run `supabase/migration_v2.sql` in **SQL Editor** and redeploy the Edge Function:
 
