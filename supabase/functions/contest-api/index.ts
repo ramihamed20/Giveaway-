@@ -67,6 +67,13 @@ async function getEntryCount() {
   if (error) throw error;
   return count ?? 0;
 }
+async function getEntries() {
+  const { data, error } = await supabase.from('contest_entries')
+    .select('id,display_name,chosen_code,created_at')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return data ?? [];
+}
 function entryData(draw: any) {
   return draw.contest_entries as { display_name: string, chosen_code: string };
 }
@@ -115,7 +122,7 @@ async function register(body: any, req: Request, origin: string) {
   const code = body?.code;
   const captcha = body?.captcha;
   if (!isValidName(name) || typeof code !== 'string' || !/^\d{5}$/.test(code))
-    return errorMessage('الاسم أو الكود غير صالح. الكود لازم يكون 5 أرقام بالضبط.', 400, origin);
+    return errorMessage('اسم الحساب في Lock-in أو الكود غير صالح. الكود لازم يكون 5 أرقام بالضبط.', 400, origin);
   const ip = (req.headers.get('x-forwarded-for') ?? req.headers.get('cf-connecting-ip') ?? '').split(',')[0]?.trim() ?? '';
   if (TURNSTILE_SECRET) {
     if (!captcha || typeof captcha !== 'string')
@@ -129,22 +136,28 @@ async function register(body: any, req: Request, origin: string) {
   let ipDigest: string | null = null;
   if (IP_HASH_SECRET && ip) ipDigest = await sha256(`${IP_HASH_SECRET}:lockin-giveaway:${ip}`);
 
+  const cleanAccount = name.trim().replace(/\s+/g, ' ');
   const ticket = randomTicket();
   const receiptDigest = await sha256(ticket);
   const { data, error } = await supabase.rpc('contest_register', {
-    p_name: name.trim().replace(/\s+/g, ' '),
+    p_name: cleanAccount,
     p_code: code,
     p_receipt_digest: receiptDigest,
     p_ip_digest: ipDigest
   });
-  if (error?.code === '23505') return errorMessage('هذا الكود مستخدم. جرّب كود ثاني.', 409, origin);
+  if (error?.code === '23505') {
+    if (String(error.message || '').includes('contest_entries_account_unique_idx'))
+      return errorMessage('اسم الحساب هذا مسجّل بالفعل في المسابقة.', 409, origin);
+    return errorMessage('هذا الكود مستخدم. جرّب كود ثاني.', 409, origin);
+  }
   if (error) {
+    if (error.message.includes('ACCOUNT_ALREADY_REGISTERED')) return errorMessage('اسم الحساب هذا مسجّل بالفعل في المسابقة.', 409, origin);
     if (error.message.includes('REGISTRATION_CLOSED')) return errorMessage('التسجيل مغلق.', 409, origin);
     if (error.message.includes('IP_RATE_LIMIT')) return errorMessage('تم بلوغ حد المشاركات من هذه الشبكة في المسابقة.', 429, origin);
     if (error.message.includes('IP_WAIT')) return errorMessage('انتظر قليلًا قبل تسجيل مشاركة جديدة.', 429, origin);
     throw error;
   }
-  return json({ ok: true, name: name.trim().replace(/\s+/g, ' '), code, ticket }, 201, origin);
+  return json({ ok: true, name: cleanAccount, code, ticket }, 201, origin);
 }
 
 Deno.serve(async (req: Request) => {
@@ -177,11 +190,21 @@ Deno.serve(async (req: Request) => {
     if (!await checkAdmin(req)) return errorMessage('غير مسموح: يلزم الدخول بحساب مسؤول مخوّل.', 403, origin);
 
     if (body?.action === 'admin_state') {
-      const [settings, prizes, draws, entryCount] = await Promise.all([
-        getSettings(), getPrizeList(), getDraws(), getEntryCount()
+      const [settings, prizes, draws, entries] = await Promise.all([
+        getSettings(), getPrizeList(), getDraws(), getEntries()
       ]);
-      return json({ registration_open: settings.registration_open, participant_count: entryCount,
+      const winnerEntryIds = new Set(draws.map((d: any) => d.entry_id));
+      return json({
+        registration_open: settings.registration_open,
+        participant_count: entries.length,
         prizes,
+        entries: entries.map((e: any) => ({
+          id: e.id,
+          name: e.display_name,
+          code: e.chosen_code,
+          created_at: e.created_at,
+          is_winner: winnerEntryIds.has(e.id)
+        })),
         draws: draws.map(d => ({ ...asPublished(d, prizes), published: d.published,
           full_code: entryData(d).chosen_code, hidden_position: d.hidden_position,
           claimed_at: d.claimed_at }))
