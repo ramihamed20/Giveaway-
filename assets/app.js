@@ -26,6 +26,16 @@ function normalizeDigits(value) {
     .replace(/[۰-۹]/g, c => String(c.charCodeAt(0) - 0x06f0))
     .replace(/\D/g, '').slice(0, 5);
 }
+function formatEntryDate(iso) {
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('ar-LY', {
+      dateStyle: 'medium', timeStyle: 'short'
+    }).format(new Date(iso));
+  } catch {
+    return String(iso).replace('T', ' ').slice(0, 16);
+  }
+}
 function notice(id, text, kind = 'error') {
   const element = $(id);
   if (!element) return;
@@ -99,7 +109,7 @@ function showReceipt(record) {
   $('signupForm').classList.add('hidden');
   $('receiptPanel').classList.remove('hidden');
   $('receiptKey').textContent = record.ticket;
-  $('receiptDetail').textContent = `${record.name} · الكود ${record.code}`;
+  $('receiptDetail').textContent = `حساب Lock-in: ${record.name} · الكود ${record.code}`;
 }
 function renderCaptcha() {
   if (adminMode || !isSet || !hasCaptcha || widgetId !== null) return;
@@ -117,7 +127,7 @@ async function handleRegistration(event) {
   const name = $('entryName').value.trim().replace(/\s+/g, ' ');
   const code = normalizeDigits($('entryCode').value);
   if (name.length < 2 || name.length > 50 || !/^\d{5}$/.test(code)) {
-    notice('signupFeedback', 'الاسم لازم يكون من 2 إلى 50 حرف، والكود 5 أرقام.');
+    notice('signupFeedback', 'اسم حسابك في Lock-in لازم يكون من 2 إلى 50 حرف، والكود 5 أرقام.');
     return;
   }
   if (hasCaptcha && !turnstileToken) {
@@ -201,13 +211,79 @@ async function handleLogin(event) {
     busy(button, false);
   }
 }
+function renderAdminEntries(entries, query = '') {
+  const container = $('adminEntries');
+  if (!container) return;
+  const list = Array.isArray(entries) ? entries : [];
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? list.filter(item =>
+        String(item.name || '').toLowerCase().includes(q) ||
+        String(item.code || '').includes(q)
+      )
+    : list;
+
+  if (!list.length) {
+    container.innerHTML = '<div class="admin-empty">لا يوجد مشاركون مسجّلون بعد.</div>';
+    return;
+  }
+  if (!filtered.length) {
+    container.innerHTML = '<div class="admin-empty">لا توجد نتائج مطابقة للبحث.</div>';
+    return;
+  }
+  container.innerHTML = `<div class="admin-table-wrap">
+    <table class="admin-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>حساب Lock-in</th>
+          <th>الكود</th>
+          <th>وقت التسجيل</th>
+          <th>الحالة</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${filtered.map((entry, idx) => `<tr>
+          <td class="col-num">${idx + 1}</td>
+          <td class="col-account">${esc(entry.name)}</td>
+          <td class="col-code" dir="ltr"><code>${esc(entry.code)}</code></td>
+          <td class="col-date">${esc(formatEntryDate(entry.created_at))}</td>
+          <td><span class="entry-badge ${entry.is_winner ? 'entry-badge-winner' : ''}">${entry.is_winner ? 'فائز ★' : 'مشارك'}</span></td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+  </div>`;
+}
+function exportEntriesCsv() {
+  const entries = adminState?.entries || [];
+  if (!entries.length) {
+    notice('adminFeedback', 'لا توجد بيانات مشاركين لتصديرها.');
+    return;
+  }
+  const csvCell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [
+    ['#', 'Lock-in Account', 'Code', 'Registered At', 'Status'],
+    ...entries.map((e, i) => [i + 1, e.name, e.code, e.created_at || '', e.is_winner ? 'Winner' : 'Participant'])
+  ];
+  const csv = '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `lockin-giveaway-entries-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 async function loadAdmin() {
   const data = await api('admin_state', {}, true);
   adminState = data;
   $('loginPanel').classList.add('hidden');
   $('adminDashboard').classList.remove('hidden');
   $('adminEntriesCount').textContent = Number(data.participant_count || 0).toLocaleString('en-US');
-  $('adminDrawsCount').textContent = `${data.draws.length} / 6`;
+  const totalSlots = (data.prizes || []).reduce((sum, p) => sum + Number(p.winner_limit || 0), 0) || 7;
+  $('adminDrawsCount').textContent = `${data.draws.length} / ${totalSlots}`;
   $('toggleSignupButton').textContent = data.registration_open ? 'إغلاق التسجيل' : 'فتح التسجيل';
   $('toggleSignupButton').className = `button ${data.registration_open ? 'button-primary' : 'button-secondary'}`;
   $('adminPrizes').innerHTML = data.prizes.map(prize => {
@@ -219,7 +295,7 @@ async function loadAdmin() {
   $('adminDraws').innerHTML = data.draws.length
     ? data.draws.map(draw => `<div class="admin-draw">
         ${winnerHtml(draw)}
-        <p class="admin-draw-meta">للمسؤول فقط: الكود الكامل <code dir="ltr">${esc(draw.full_code)}</code> · ${draw.published ? 'النتيجة منشورة' : 'لم تُنشر بعد'}</p>
+        <p class="admin-draw-meta">للمسؤول فقط: حساب Lock-in: <strong>${esc(draw.name)}</strong> · الكود الكامل <code dir="ltr">${esc(draw.full_code)}</code> · ${draw.published ? 'النتيجة منشورة' : 'لم تُنشر بعد'}</p>
         <div class="admin-actions">
           <button type="button" class="button button-primary" data-publish="${esc(draw.id)}" data-published="${!draw.published}">${draw.published ? 'إخفاء من الموقع' : 'نشر في الموقع'}</button>
           <button type="button" class="button button-secondary" data-shot="${esc(draw.id)}">عرض للتصوير</button>
@@ -233,6 +309,7 @@ async function loadAdmin() {
             </form>`}
       </div>`).join('')
     : '<div class="admin-empty">ما تم السحب على أي جائزة إلى الآن.</div>';
+  renderAdminEntries(data.entries || [], $('adminEntriesSearch')?.value || '');
 }
 async function runAdminAction(action, values, confirmText, successText) {
   if (pending) return;
@@ -265,6 +342,10 @@ function initAdminActions() {
     'تم تحديث حالة التسجيل.'));
   $('refreshAdminButton').addEventListener('click', () => loadAdmin().catch(e => notice('adminFeedback', e.message)));
   $('signoutButton').addEventListener('click', logout);
+  $('adminEntriesSearch')?.addEventListener('input', e => {
+    renderAdminEntries(adminState?.entries || [], e.target.value);
+  });
+  $('exportEntriesButton')?.addEventListener('click', exportEntriesCsv);
   $('adminPrizes').addEventListener('click', event => {
     const b = event.target.closest('[data-draw]');
     if (!b) return;

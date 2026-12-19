@@ -16,6 +16,9 @@ create table if not exists public.contest_entries (
   created_at timestamptz not null default now()
 );
 
+create unique index if not exists contest_entries_account_unique_idx
+  on public.contest_entries (lower(btrim(display_name)));
+
 create index if not exists contest_entries_ip_digest_created_idx
   on public.contest_entries(ip_digest, created_at);
 
@@ -48,8 +51,10 @@ insert into public.contest_prizes(id, title, winner_limit) values
  (1, 'اشتراك Lock-in مجاني', 2),
  (2, 'خصم 75% على اشتراك Lock-in', 1),
  (3, 'خصم 50% على اشتراك Lock-in', 2),
- (4, 'خصم 25% على اشتراك Lock-in', 1)
-on conflict (id) do nothing;
+ (4, 'خصم 25% على اشتراك Lock-in', 2)
+on conflict (id) do update
+  set title = excluded.title,
+      winner_limit = excluded.winner_limit;
 
 -- Defense in depth: even users with Supabase Auth accounts cannot read contestant codes or receipts.
 alter table public.contest_settings enable row level security;
@@ -122,6 +127,7 @@ grant execute on function public.contest_draw(smallint) to service_role;
 -- insert into public.contest_admins(user_id) values ('PASTE-AUTH-USER-UUID') on conflict do nothing;
 
 -- Atomic registration, serialized against closing registration and all draws.
+-- Enforces one entry per Lock-in account name (case-insensitive) and unique 5-digit code.
 -- Only callable using the Edge Function's service-role key.
 create or replace function public.contest_register(
   p_name text,
@@ -144,6 +150,12 @@ begin
   if not found or not v_open then
     raise exception 'REGISTRATION_CLOSED';
   end if;
+  if exists (
+    select 1 from public.contest_entries
+    where lower(btrim(display_name)) = lower(btrim(p_name))
+  ) then
+    raise exception 'ACCOUNT_ALREADY_REGISTERED';
+  end if;
   if p_ip_digest is not null then
     select count(*) into v_count from public.contest_entries
     where ip_digest = p_ip_digest;
@@ -155,7 +167,7 @@ begin
     end if;
   end if;
   insert into public.contest_entries(display_name, chosen_code, receipt_digest, ip_digest)
-  values (p_name, p_code, p_receipt_digest, p_ip_digest)
+  values (btrim(p_name), p_code, p_receipt_digest, p_ip_digest)
   returning id into v_id;
   return v_id;
 end;
